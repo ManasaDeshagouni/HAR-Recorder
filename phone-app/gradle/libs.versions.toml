@@ -1,0 +1,5 @@
+[versions]
+agp = "9.3.3"                  # same Android build tools as the watch app
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
