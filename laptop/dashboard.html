@@ -98,6 +98,14 @@
   .check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
   .error { color: var(--red); font-size: 13px; margin-top: 12px; min-height: 1em; }
   .header-right { display: flex; align-items: center; gap: 10px; }
+
+  /* ---------- activity labels ---------- */
+  .now { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding: 10px 14px;
+         border-radius: 10px; font-size: 14px; background: color-mix(in srgb, var(--z) 12%, transparent); }
+  .now b { font-size: 16px; }
+  .now .timer { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .now.idle { background: var(--bg); color: var(--muted); }
+  td.note { white-space: normal; color: var(--muted); font-size: 12px; min-width: 160px; }
 </style>
 </head>
 <body>
@@ -203,6 +211,19 @@ function ago(seconds) {
   return `${Math.round(seconds / 86400)} days ago`;
 }
 
+// "stairs_up" → "Stairs up"
+function pretty(activity) {
+  const s = String(activity ?? "").replace(/_/g, " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+// 102 → "01:42", 3725 → "1:02:05"
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds)), h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0"), ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
 function pill(cls, text, pulse = false) {
   return `<span class="pill ${cls}${pulse ? " pulse" : ""}"><span class="dot"></span>${esc(text)}</span>`;
 }
@@ -248,11 +269,18 @@ function watchCard(w, now) {
   const batteryAge = w.battery_at == null ? "" : ` · ${ago(now - w.battery_at / 1000)}`;
   const recording = w.recording == null ? "–" : w.recording ? "Recording" : "Stopped";
   const wrist = w.on_wrist == null ? "–" : w.on_wrist ? "On wrist" : "Off wrist";
+  const lt = w.labeled_today || { count: 0, seconds: 0 };
+  const nowBanner = w.label
+    ? `<div class="now">${w.live ? pill("ok", "NOW", true) : pill("off", "LAST KNOWN")}<b>${esc(pretty(w.label.activity))}</b>
+         <span>${esc(w.label.participant || "")} · ${esc(w.label.wrist || "")} wrist</span>
+         <span class="spacer"></span><span class="timer">${clock(now - w.label.since / 1000)}</span></div>`
+    : `<div class="now idle">No activity running. On the watch: Start activity.</div>`;
   const minutes = w.verified_today * 5;
   const saved = minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
   return `
     <section class="card" style="margin-bottom:16px">
       <div class="row"><h2>Watch ${esc(w.id)}</h2>${status}</div>
+      ${nowBanner}
       <div class="stats">
         <div class="stat"><div class="v">${delay}</div><div class="l">behind real time</div></div>
         <div class="stat"><div class="v">${w.live ? w.rate_kbs.toFixed(1) : "–"}</div><div class="l">KB/s arriving</div></div>
@@ -260,6 +288,7 @@ function watchCard(w, now) {
         <div class="stat"><div class="v">${recording}</div><div class="l">watch app</div></div>
         <div class="stat"><div class="v">${wrist}</div><div class="l">last reported</div></div>
         <div class="stat"><div class="v">${w.verified_today}</div><div class="l">chunks verified today (≈ ${saved})</div></div>
+        <div class="stat"><div class="v">${lt.count}</div><div class="l">activities labeled today (${duration(lt.seconds)})</div></div>
       </div>
       <div class="last" title="${esc(w.last_event)}">Last diary entry: ${esc(w.last_event || "–")}</div>
     </section>`;
@@ -428,6 +457,19 @@ async function refreshReport(day) {
     <tr><td>${hms(o.off_from)} → ${o.back_on ? hms(o.back_on) : "not back on yet"}</td>
         <td class="num">${o.minutes != null ? o.minutes + " min" : "–"}</td></tr>`).join("");
 
+  const labels = r.labels || [];
+  const kept = labels.filter((l) => l.status !== "discarded");
+  const labeledSeconds = kept.reduce((a, l) => a + (l.duration_s || 0), 0);
+  const statusPill = (l) => l.status === "kept" ? pill("ok", "kept")
+                          : l.status === "running" ? pill("warn", "running", true) : pill("off", "discarded");
+  const labelRows = labels.map((l) => {
+    const bad = l.coverage_pct != null && l.coverage_pct < 95;
+    return `<tr><td>${hms(l.start)} → ${l.end ? hms(l.end) : "…"}</td><td><b>${esc(pretty(l.activity))}</b></td>
+              <td>${esc(l.participant)} · ${esc(l.wrist)}</td><td class="num">${duration(l.duration_s || 0)}</td>
+              <td class="num">${l.coverage_pct == null ? "–" : (bad ? pill("warn", l.coverage_pct + " %") : l.coverage_pct + " %")}</td>
+              <td>${statusPill(l)}</td><td class="note">${esc(l.note || "")}</td></tr>`;
+  }).join("");
+
   const captions = { overview: "Whole day", zoom: "All sensors, a few seconds", timing: "Sampling regularity" };
   const order = { overview: 0, zoom: 1, timing: 2 };
   const kindOf = (name) => name.split("_")[1].replace(".png", "");
@@ -444,7 +486,13 @@ async function refreshReport(day) {
       <div class="stat"><div class="v">${duration(lostSeconds)}</div><div class="l">lost (${lost.length} gap${lost.length === 1 ? "" : "s"})</div></div>
       <div class="stat"><div class="v">${offMinutes.toFixed(1)} min</div><div class="l">off wrist</div></div>
       <div class="stat"><div class="v">${acc.measured_hz ?? "–"} Hz</div><div class="l">sampling rate</div></div>
+      <div class="stat"><div class="v">${duration(labeledSeconds)}</div><div class="l">labeled (${kept.length} activit${kept.length === 1 ? "y" : "ies"})</div></div>
     </div>
+
+    <h3>Activities</h3>
+    ${labels.length ? `<div class="table-wrap"><table><tr><th>When</th><th>Activity</th><th>Who · wrist</th>
+        <th class="num">Length</th><th class="num">Data</th><th>Status</th><th>Note</th></tr>${labelRows}</table></div>`
+                    : `<p class="empty">No activities labeled on this day.</p>`}
 
     <h3>Sensors</h3>
     <div class="table-wrap"><table>

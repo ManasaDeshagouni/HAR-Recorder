@@ -6,9 +6,9 @@ Does everything live_receiver.py does (receive, rebuild and verify the watch's
 files) and also runs a small web server on THIS computer for the dashboard page:
 
     http://localhost:8765/                 the dashboard page (dashboard.html)
-    /api/status                            every watch: live?, delay, battery, verified chunks...
+    /api/status                            every watch: live?, delay, battery, current activity...
     /api/live/<id>?seconds=30              the last seconds of sensor data, for live plots
-    /api/report?day=YYYY-MM-DD             summary, gaps (with reasons), off-wrist for one day
+    /api/report?day=YYYY-MM-DD             summary, gaps (with reasons), off-wrist, activities for one day
     /api/jobs                              state of "process data" / "make figures"
     POST /api/jobs/process                 run process_data.py
     POST /api/jobs/figures                 run visualize_data.py for one day
@@ -141,30 +141,55 @@ class Jobs:
 
 # ---------- reading the files the receiver and scripts write ----------
 
+KEY_VALUE = re.compile(r"(\w+)=(\S+)")       # "id=12 activity=walking" -> {"id": "12", ...}
+
+
 def diary_facts(path):
-    """Latest battery, recording state and wrist state from a watch's diary."""
-    facts = {"battery": None, "battery_at": None, "recording": None,
-             "on_wrist": None, "last_event": None, "last_event_at": None}
+    """Latest battery, recording state, wrist state and activity label from a watch's diary."""
+    facts = {"battery": None, "battery_at": None, "recording": None, "on_wrist": None,
+             "last_event": None, "last_event_at": None,
+             "label": None,                                   # the activity running right now
+             "participant": None,
+             "labeled_today": {"count": 0, "seconds": 0.0}}
     if not path.exists():
         return facts
     with open(path, "rb") as f:
-        f.seek(max(0, path.stat().st_size - 50_000))   # the last ~50 KB is plenty
+        f.seek(max(0, path.stat().st_size - 200_000))  # the last ~200 KB: more than a day of diary
         text = f.read().decode(errors="replace")
+    today = date.today()
+    starts, done = {}, {}                              # label id -> start time / seconds (today)
     for line in text.splitlines():
         parts = line.split(",", 4)
         if len(parts) < 5 or not parts[0].isdigit():
             continue                                     # partial or empty line
         wall, _, _, event, detail = parts
+        wall = int(wall)
+        kv = dict(KEY_VALUE.findall(detail))
         m = re.search(r"battery=(\d+)", detail)
         if m:
-            facts["battery"], facts["battery_at"] = int(m.group(1)), int(wall)
+            facts["battery"], facts["battery_at"] = int(m.group(1)), wall
         if event == "SERVICE_START":
             facts["recording"] = True
         elif event == "SERVICE_STOP":
             facts["recording"] = False
         elif event == "OFFBODY":
             facts["on_wrist"] = detail.startswith("on")
-        facts["last_event"], facts["last_event_at"] = f"{event} {detail}".strip(), int(wall)
+        elif event == "PROFILE":
+            facts["participant"] = kv.get("participant")
+        elif event == "LABEL_START":
+            starts[kv.get("id")] = wall
+            facts["label"] = {"activity": kv.get("activity", "unknown"), "since": wall,
+                              "participant": kv.get("participant"), "wrist": kv.get("wrist")}
+            facts["participant"] = kv.get("participant") or facts["participant"]
+        elif event == "LABEL_END":
+            facts["label"] = None
+            start = starts.get(kv.get("id"))
+            if start is not None and datetime.fromtimestamp(wall / 1000).date() == today:
+                done[kv.get("id")] = (wall - start) / 1000
+        elif event == "LABEL_DISCARD":
+            done.pop(kv.get("id"), None)                 # a mistake: don't count it
+        facts["last_event"], facts["last_event_at"] = f"{event} {detail}".strip(), wall
+    facts["labeled_today"] = {"count": len(done), "seconds": round(sum(done.values()), 1)}
     return facts
 
 
@@ -232,7 +257,7 @@ def records(df):
 
 
 def day_report(data_dir, day):
-    """What process_data.py wrote, for one day: summary, gaps with reasons, off-wrist."""
+    """What process_data.py wrote, for one day: summary, gaps with reasons, off-wrist, activities."""
     reports = data_dir / "reports"
     summary_csv = reports / "daily_summary.csv"
     if not summary_csv.exists():
@@ -255,6 +280,10 @@ def day_report(data_dir, day):
     if len(off):
         off = off[off["off_from"].astype(str).str[:10] == day]
 
+    labels = pd.read_csv(reports / "labels.csv") if (reports / "labels.csv").exists() else pd.DataFrame()
+    if len(labels):
+        labels = labels[labels["day"].astype(str) == day]
+
     figures = sorted(p.name for p in (data_dir / "figures").glob(f"{day}_*.png")) \
         if (data_dir / "figures").exists() else []
     return {
@@ -264,6 +293,7 @@ def day_report(data_dir, day):
         "summary": records(summary[summary["day"].astype(str) == day]),
         "gaps": records(gaps) if len(gaps) else [],
         "off_wrist": records(off) if len(off) else [],
+        "labels": records(labels) if len(labels) else [],
         "figures": [{"name": f, "version": int((data_dir / "figures" / f).stat().st_mtime)}
                     for f in figures],
     }
