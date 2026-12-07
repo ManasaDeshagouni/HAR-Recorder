@@ -1,124 +1,153 @@
-# HAR Recorder
+# TruthReaper – Real-Time Deception Detection from Speech and Text
 
-**Record how people move, with a smartwatch or an Android phone, and get the data on your laptop without losing any of it.**
-
-HAR stands for *Human Activity Recognition*: teaching a computer to recognize what a person is doing (walking, sitting, climbing stairs…) from the motion sensors in a watch or a phone. To do that, you first need good data, with each moment **labeled** with what the person was doing. This project collects that data.
-
-You wear a Samsung Galaxy Watch 6, carry an Android phone, or both. They record their motion sensors all day. You tap a button on the watch or phone to say what you are doing. The data reaches your laptop about 1–2 seconds later, over any internet connection. On the laptop, one click turns it into tables you can open in Excel or Python.
-
-<p align="center"><img src="docs/images/how-it-works.png" alt="How it works: watch, mailbox in the cloud, laptop, your data" width="100%"></p>
-
----
-
-## Where to start
-
-| I want to… | Read |
-|---|---|
-| Set everything up for the first time | **[docs/SETUP.md](docs/SETUP.md)**, about 45 minutes, done once |
-| Record data, label activities, use the dashboard | **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** |
-| Understand what the project does and how | This page |
+**Authors:**  
+- Manasa Deshagouni  
+- Dheeraj Kumar Alla  
+**Institution:** San Jose State University  
+**Course:** CS286 – Advanced Topics in Computer Science  
+**Project Type:** Final Research Submission
 
 ---
 
-## What it can do
+## 📌 Overview
 
-- **Records all day.** The apps keep running when the screen is off, after the watch or phone restarts, and while you use other apps.
-- **Watch, phone, or both.** The watch app and the phone app work the same way. Use both at once (watch on the wrist, phone in the pocket) and the laptop keeps their data apart.
-- **Labels activities.** Tap *Start activity* → *Walking* on the watch. Every reading from then until you tap *Stop* is marked "walking".
-- **Live on your laptop.** A dashboard in your web browser shows the motion as it happens, which activity is running, the battery, and more.
-- **Works from anywhere.** The watch and the laptop do **not** need to be on the same Wi-Fi. Any internet works, including a phone hotspot.
-- **Loses nothing.** No internet, laptop closed, watch restarted: the data waits on the watch, and the watch only deletes a file after the laptop has confirmed it arrived complete.
-- **Explains every gap.** If data is missing, the report says why: *stopped by user*, *battery ran out*, *watch restarted*, and so on.
-- **One-click results.** Tables (CSV) for every sensor and day, a report for each day, and figures.
+TruthReaper is a **dual-track deception detection system** designed to classify spoken statements as **truthful** or **deceptive**. The system leverages both acoustic and semantic signals from speech through two complementary machine learning pipelines:
 
 ---
 
-## The sensors
+### 🔁 Track 1 – Hybrid LSTM (Manasa)
 
-The watch records 7 sensors. Most of them measure **50 times per second** (50 Hz). Each motion sensor gives three numbers, **x, y and z**, one for each direction.
+- Extracts **sequential time-series features** from `.wav` audio:
+  - `pitch_seq`, `energy_seq`, `hesitation_seq`, `disfluency_seq`
+- Computes 12 **summary features** like:
+  - pause duration, disfluency rate, pitch variance, etc.
+- Combines both using a **Bidirectional LSTM**
+- Trains using **weighted cross-entropy**
+- Augments training data using a **conditional GAN**
+- Supports **real-time voice-based prediction** via microphone + Whisper
 
-| Sensor | What it measures | How often | Unit | Useful for |
-|---|---|---|---|---|
-| **Accelerometer** | How the watch speeds up or slows down, **including gravity** | 50 per second | m/s² | The main sensor for activities: steps, arm swings, shakes |
-| **Gyroscope** | How fast the watch **turns** | 50 per second | rad/s | Wrist rotation: eating, brushing teeth, typing |
-| **Magnetometer** | The Earth's magnetic field, like a compass | 50 per second | µT | Which way the person faces; strong changes near metal |
-| **Gravity** | Which way is "down" for the watch (worked out by the watch) | 50 per second | m/s² | How the arm is held (hanging, raised, flat on a table) |
-| **Linear acceleration** | Accelerometer **minus gravity**: only the movement | 50 per second | m/s² | Movement without the effect of how the arm is held |
-| **Barometer** | Air pressure | 5 per second | hPa | Going up or down: stairs, elevators. 1 floor ≈ 0.4 hPa |
-| **Off-body** *(watch only)* | Whether the watch is **on the wrist** or taken off | When it changes | on / off | Finding times when the watch wasn't worn |
-| **Proximity** *(phone only)* | Whether something covers the phone's screen | When it changes | cm (small = covered) | Telling when the phone is in a pocket or bag |
 
-The phone app records the same motion sensors as the watch. Some phones have no barometer; then that table is simply missing.
-
-> [!NOTE]
-> The watch actually measures about **49.8** times per second, not exactly 50. That's normal for this watch. Every reading has its exact time, to the nanosecond, so it doesn't matter.
 
 ---
 
-## How it works, in simple words
+## 📊 Evaluation
 
-1. **The watch records.** The *HAR Recorder* app reads the sensors and writes every reading into a file on the watch. Every 5 minutes it starts a new file.
-2. **The watch sends.** Every half second it sends the newest part of the file over the internet to a **broker**. A broker is like a **mailbox in the cloud**: the watch drops messages in, and the laptop picks them up. We use a free one called **EMQX**. The connection is encrypted.
-3. **The laptop receives and checks.** The **dashboard** program on your laptop picks up the messages and rebuilds each file exactly. When a file is complete, it checks the file with a digital **fingerprint** (SHA-256). If even one byte were wrong, the fingerprint wouldn't match.
-4. **The watch deletes its copy.** Only after the check passes does the laptop say "got it". Only then does the watch delete that file. If anything goes wrong on the way, the laptop asks for that part again.
-5. **The watch keeps a diary.** Besides the sensor files, the watch writes a small diary: "recording started", "battery 54 %", "watch taken off", "activity *walking* started", and so on. The diary travels the same way. It is used to explain gaps and to label the data.
-6. **One click makes tables.** *Process data* on the dashboard turns the files into one table per sensor per day, adds the activity to every row, and writes the reports.
+- **Dataset**: Real-Life Trial (RLT) + self-recorded `.wav` clips
+- **Cross-validation**: 5-Fold
+- **Track 1** – LSTM:
+  - F1 Score: **0.798**, Accuracy: 80.4%
 
 ---
 
-## Tech stack
-
-| Part | Built with |
-|---|---|
-| **Watch app** | Kotlin, Android / Wear OS 4 (Android 14), built in **Android Studio**. A *foreground service* keeps it recording with the screen off. |
-| **Phone app** | The same code as the watch app, for Android phones (Android 11 or newer), with a phone-sized screen |
-| **Sending data** | **MQTT**, a small, reliable messaging method made for devices like watches and sensors. Library: Eclipse Paho. Encrypted with TLS. |
-| **The mailbox (broker)** | **EMQX Cloud Serverless**: free up to 1 GB of data per month, no credit card |
-| **Laptop programs** | **Python 3.9+** with paho-mqtt (receiving), Flask (dashboard), NumPy and pandas (tables), matplotlib (figures) |
-| **Dashboard page** | Plain HTML, CSS and JavaScript in your browser. It only runs on your own laptop (`http://localhost:8765`). |
-| **Installing the apps** | **Android Studio**: over Wi-Fi with **adb** for the watch, with a USB cable for the phone |
-
----
-
-## What's in this project
-
-```
-HAR-Recorder/
-├── README.md               ← you are here
-├── docs/
-│   ├── SETUP.md            ← first-time setup, step by step
-│   ├── USER_GUIDE.md       ← recording, labeling, dashboard, results
-│   └── images/             ← the pictures in these guides
-├── watch-app/              ← the watch app (open this folder in Android Studio)
-├── phone-app/              ← the Android phone app (open this folder in Android Studio)
-└── laptop/                 ← the laptop programs
-    ├── HAR Recorder.command ← Mac: double-click to start the dashboard
-    ├── HAR Recorder.bat    ← Windows: double-click to start the dashboard
-    ├── dashboard.py        ← the dashboard: receives the data and shows it in your browser
-    ├── dashboard.html      ← the dashboard page
-    ├── live_receiver.py    ← the receiving part (the dashboard uses it)
-    ├── process_data.py     ← "Process data": files → tables and reports
-    ├── visualize_data.py   ← "Make figures": tables → pictures
-    ├── pull_from_watch.py  ← backup: copy files straight from the watch with adb
-    └── requirements.txt    ← the Python packages needed
-```
-
-Your recorded data is **not** in this project. It is saved on your laptop in `~/HAR_Recorder/data` (you can change this in the dashboard settings).
+## 🗂 Folder Structure
+TruthReaper/
+├── analysis/                       # Stores evaluation plots and prediction reports
+├── clips/                          # Place your raw .wav data here (truthful, deception folders)
+├── env/ / venv/                    # Virtual environment folders (optional)
+├── models/                         # Whisper + saved model weights
+├── recordings/                     # Real-time recorded clips (auto-created)
+├── *.py                            # All training, inference, and feature scripts
+├── *.json                          # Processed datasets and synthetic data
+├── README.md                       # Project guide (this file)
+├── requirements.txt                # Dependency list
 
 ---
 
-## Good to know
+## 📦 File Descriptions
 
-> [!IMPORTANT]
-> **The broker password is private.** It is not stored in this project. Whoever sets up the broker shares it with you directly, never on GitHub. The apps read it from a file called `broker.properties`, and the laptop from `live_config.json`. Both stay on your own computer, because `.gitignore` keeps them off GitHub.
-
-- **Free limit:** the free EMQX plan allows **1 GB a month**. One watch or phone sends roughly 10–20 MB per hour of recording, so 1 GB is about 50–100 hours of recording in total. For a whole class, use a paid plan or a university server.
-- **One dashboard per broker login.** If two laptops run the dashboard with the same login at the same time, they keep pushing each other off. Use one laptop to collect, or ask for separate logins.
-- **The data is personal.** Motion data can reveal a lot about a person's day. Ask before recording someone, and store the data carefully.
+### 🔄 Feature Extraction
+- `batch_feature_extractor.py` – Main extractor for all audio features (sequential + summary)
+- `pause_anlyzer.py` – Identifies hesitation/pause segments in speech
+- `disfluency_extractor.py` – Uses Whisper transcription to find fillers, stutters, repetitions
+- `emotion_analyzer.py` – Extracts average energy and pitch variance for emotion cues
+- `audio_processor.py` / `feature_extractor.py` – Older feature modules (optional)
 
 ---
 
-## Ideas for later
+### 🤖 Modeling & Training
+- `sequence_lstm_trainer.py` – Base LSTM model trainer
+- `k_fold_trainer.py` – Performs 5-fold cross-validation and saves results
+- `truthreaper_hybrid_lstm.pt` – Final trained BiLSTM model
 
-- **iPhone app.** Not included. iPhones pause apps that read motion sensors in the background, so continuous recording needs a different design: for example a workout session, or Apple's sensor recorder, which delivers data in delayed batches. It also needs Xcode on a Mac and an Apple developer account.
-- **Installing without Android Studio.** For example, through Google Play's internal testing.
+---
+
+### 🧪 Synthetic Data
+- `gan_trainer.py` – Trains a GAN for synthetic time-series generation
+- `gan_generator.py` – Internal generator class
+- `generator_truth.pt`, `generator_lie.pt` – Trained GAN models
+- `synthetic_full_truth.json`, `synthetic_full_lie.json` – GAN-generated sample datasets
+- `merge_datasets.py` – Combines real and synthetic samples into one JSON
+
+---
+
+### 🎤 Inference & Real-Time
+- `truth_reaper_transcriber.py` – Record audio + transcribe + predict (full pipeline)
+- `truth_recorder.py`, `lie_recorder.py` – Save mic input directly to respective folders
+- `test-input-01.txt` – Test transcripts for evaluation
+- `video_to_audio_converter.py` – Extracts audio from video files for labeling
+
+---
+
+## 📦 Installation
+
+Create a virtual environment (optional) and install dependencies:
+
+```bash
+pip install -r requirements.txt
+
+📂 Dataset Setup
+
+🔺 The dataset is not provided in this repo. You must download it manually.
+
+	1.	Download from:
+https://archive.ics.uci.edu/ml/datasets/Real+Life+Trial+Dataset
+	2.	Place your .wav files in this structure:
+  /clips/
+├── truthful/
+│   ├── trial_truth_001.wav
+│   └── ...
+└── deception/
+    ├── trial_lie_001.wav
+    └── ...
+
+🚀 How to Run the Project
+
+✅ 1. Feature Extraction:
+python3 batch_feature_extractor.py --limit 100
+
+✔️ Generates sequence_dataset.json with audio features
+
+✅ 2. (Optional) Generate Synthetic Data:
+python3 gan_trainer.py --label truth --epochs 5000
+python3 gan_trainer.py --label lie --epochs 5000
+
+then merge them:
+python3 merge_datasets.py
+✔️ Creates sequence_dataset_combined.json
+
+✅ 3. Train the LSTM Model (Track 1):
+python3 k_fold_trainer.py
+
+✔️ Performs 5-fold CV
+✔️ Saves truthreaper_hybrid_lstm.pt
+✔️ Saves evaluation plot as kfold_metrics.png
+
+✅ 4. Real-Time Prediction (Microphone)
+python3 truth_reaper_transcriber.py
+
+	•	Records your voice
+	•	Predicts “truth” or “lie”
+	•	Logs to /analysis/reports/
+
+❗ Notes
+	•	Whisper ASR is downloaded automatically via Huggingface (whisper-base)
+	•	Project assumes single-speaker English voice recordings
+
+📚 References
+	•	Whisper: https://github.com/openai/whisper
+	•	RLT Dataset: https://archive.ics.uci.edu/ml/datasets/Real+Life+Trial+Dataset
+	•	Librosa: https://librosa.org
+
+🙏 Acknowledgments
+
+We thank Prof. Amith Kamath Belman for valuable feedback and research guidance, and acknowledge the use of OpenAI Whisper and Huggingface Transformers in this project.
