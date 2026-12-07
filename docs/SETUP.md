@@ -68,6 +68,9 @@ Android Studio is the program that puts the app on the watch.
 
 ### 2.4 Make the `adb` command work
 
+> [!TIP]
+> No Android Studio, or something doesn't work? **[ADB_GUIDE.md](ADB_GUIDE.md)** shows every way to install adb, how to connect the watch and phone, and the commands this project uses.
+
 `adb` is a small tool that comes with Android Studio. It talks to the watch. Open a terminal:
 
 - **Mac:** open the **Terminal** app.
@@ -289,5 +292,6 @@ If all three work, you're done. Continue with the **[User guide](USER_GUIDE.md)*
 | Dashboard: **The encrypted connection failed…** (Mac) | Python is missing its certificates | Open **Applications → Python 3.x → Install Certificates.command**, then try again. |
 | Dashboard: **Can't reach the broker…** | The network blocks the broker | Some campus networks block port 8883. Try another Wi-Fi or a phone hotspot. |
 | Dashboard stays on **Connecting to broker…**, and everything says **OFFLINE**, although the login used to work | The free EMQX broker was **paused**. EMQX pauses it after **5 days with no connections**, or when the month's free amount (1 GB) is used up. | Log in at **emqx.com** → Cloud Console → your deployment → **Start** (or **Resume**). Wait until it says **Running**. The address and login stay the same, so nothing else needs changing. If the free amount ran out, it can only restart at the start of next month (or with a paid plan). |
+| The dashboard says LIVE, but **behind real time** is huge (hours or days) and the plots don't follow your arm | The watch is still sending old recordings from a time it couldn't send (oldest first) | Wait until it catches up, or, if you don't need that old data, delete it: [ADB_GUIDE.md, *Delete old test files*](ADB_GUIDE.md#delete-old-test-files-clear-a-backlog). |
 | The dashboard shows the watch as **OFFLINE** although the watch says LIVE | Two dashboards are using the same login | Close the other dashboard (on this or another laptop). Only one may run at a time per login. |
 | A gap in the data says **app restarted (reinstall or crash)** | Pressing **Run ▶** in Android Studio restarts the app | Normal while installing. Nothing to do. |
