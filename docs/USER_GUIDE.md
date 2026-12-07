@@ -110,7 +110,7 @@ The **Settings** button (top right) changes the broker details or the folder whe
 | **battery ran out** | The watch switched off |
 | **watch rebooted** | The watch restarted |
 | **app restarted (reinstall or crash)** | Usually from installing a new version |
-| **stopped by the system** | The watch closed the app, usually battery saving (see [setup step 3.6](SETUP.md#36-first-start-on-the-watch)) |
+| **stopped by the system** | The watch closed the app, usually battery saving (see [setup step 3.7](SETUP.md#37-first-start-on-the-watch)) |
 | **unknown** (red) | The diary doesn't explain it. Please report it. |
 
 ### The figures
