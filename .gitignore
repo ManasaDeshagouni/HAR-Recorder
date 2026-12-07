@@ -27,3 +27,6 @@ captures/
 # Mac and Windows system files
 .DS_Store
 Thumbs.db
+
+# The broker login for the watch and phone apps (see broker.properties.example)
+broker.properties

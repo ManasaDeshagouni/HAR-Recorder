@@ -57,7 +57,7 @@ PLOT_SENSORS = {1: "accelerometer", 2: "gyroscope"}
 READINGS_PER_SECOND = 260      # all 7 sensors together ≈ 255 per second, plus a margin
 DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-FIGURE = re.compile(r"^\d{4}-\d{2}-\d{2}_(overview|zoom|timing)\.png$")
+FIGURE = re.compile(r"^\d{4}-\d{2}-\d{2}_(?:[A-Za-z0-9-]{1,40}_)?(overview|zoom|timing)\.png$")
 
 
 # ---------- the receiver, extended to remember what the page needs ----------
@@ -144,9 +144,17 @@ class Jobs:
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")       # "id=12 activity=walking" -> {"id": "12", ...}
 
 
+def placement_of(kv):
+    """"left_wrist" for a watch, "front_pocket", "hand"… for a phone."""
+    if kv.get("placement"):
+        return kv["placement"]
+    return f"{kv['wrist']}_wrist" if kv.get("wrist") else None
+
+
 def diary_facts(path):
-    """Latest battery, recording state, wrist state and activity label from a watch's diary."""
-    facts = {"battery": None, "battery_at": None, "recording": None, "on_wrist": None,
+    """Latest battery, recording state, wrist state and activity label from a device's diary."""
+    facts = {"kind": "watch", "model": None, "placement": None,
+             "battery": None, "battery_at": None, "recording": None, "on_wrist": None,
              "last_event": None, "last_event_at": None,
              "label": None,                                   # the activity running right now
              "participant": None,
@@ -170,16 +178,19 @@ def diary_facts(path):
             facts["battery"], facts["battery_at"] = int(m.group(1)), wall
         if event == "SERVICE_START":
             facts["recording"] = True
+            facts["kind"] = kv.get("kind", facts["kind"])        # the phone app says kind=phone
+            facts["model"] = kv.get("model", facts["model"])
         elif event == "SERVICE_STOP":
             facts["recording"] = False
         elif event == "OFFBODY":
             facts["on_wrist"] = detail.startswith("on")
         elif event == "PROFILE":
             facts["participant"] = kv.get("participant")
+            facts["placement"] = placement_of(kv)
         elif event == "LABEL_START":
             starts[kv.get("id")] = wall
             facts["label"] = {"activity": kv.get("activity", "unknown"), "since": wall,
-                              "participant": kv.get("participant"), "wrist": kv.get("wrist")}
+                              "participant": kv.get("participant"), "placement": placement_of(kv)}
             facts["participant"] = kv.get("participant") or facts["participant"]
         elif event == "LABEL_END":
             facts["label"] = None
@@ -274,7 +285,9 @@ def day_report(data_dir, day):
         for col, default in (("reason", "unknown"), ("planned", False)):
             if col not in gaps:
                 gaps[col] = default                   # gaps.csv from an older process_data.py
-        gaps = gaps[["gap_start", "gap_end", "gap_seconds", "reason", "planned"]]
+        if "device" not in gaps:
+            gaps["device"] = None
+        gaps = gaps[["device", "gap_start", "gap_end", "gap_seconds", "reason", "planned"]]
 
     off = pd.read_csv(reports / "off_wrist.csv") if (reports / "off_wrist.csv").exists() else pd.DataFrame()
     if len(off):
@@ -284,13 +297,19 @@ def day_report(data_dir, day):
     if len(labels):
         labels = labels[labels["day"].astype(str) == day]
 
+    day_summary = summary[summary["day"].astype(str) == day]
+    devices = {}                                        # device id -> "watch" / "phone"
+    if "device" in day_summary:
+        devices = dict(zip(day_summary["device"].astype(str), day_summary["device_kind"].astype(str)))
+
     figures = sorted(p.name for p in (data_dir / "figures").glob(f"{day}_*.png")) \
         if (data_dir / "figures").exists() else []
     return {
         "days": days,
         "day": day,
         "processed_at": summary_csv.stat().st_mtime,
-        "summary": records(summary[summary["day"].astype(str) == day]),
+        "summary": records(day_summary),
+        "devices": devices,
         "gaps": records(gaps) if len(gaps) else [],
         "off_wrist": records(off) if len(off) else [],
         "labels": records(labels) if len(labels) else [],

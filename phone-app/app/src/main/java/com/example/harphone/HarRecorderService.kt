@@ -129,6 +129,7 @@ class HarRecorderService : Service(), SensorEventListener2 {
         val model = "${Build.MANUFACTURER}_${Build.MODEL}".replace(Regex("[^A-Za-z0-9_-]"), "_")
         events.log("SERVICE_START",
             "device=$deviceId kind=$KIND model=$model recovered_chunks=$recovered battery=${batteryPct()}")
+        LiveConfig.load(this)
         if (LiveConfig.ENABLED) {
             live = LiveUploader(this, deviceId, events).also { it.start() }
         }

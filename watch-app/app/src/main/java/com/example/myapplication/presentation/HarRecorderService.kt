@@ -122,6 +122,7 @@ class HarRecorderService : Service(), SensorEventListener2 {
             events.log("RECOVER_ERROR", e.toString()); 0
         }
         events.log("SERVICE_START", "device=$deviceId recovered_chunks=$recovered battery=${batteryPct()}")
+        LiveConfig.load(this)
         if (LiveConfig.ENABLED) {
             live = LiveUploader(this, deviceId, events).also { it.start() }
         }

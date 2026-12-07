@@ -137,6 +137,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        LiveConfig.load(this)                    // read assets/broker.properties
+
         val dm = resources.displayMetrics
         screen = minOf(dm.widthPixels, dm.heightPixels) * 1.1f
 

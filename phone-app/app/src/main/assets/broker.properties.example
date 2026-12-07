@@ -1,0 +1,12 @@
+# Broker login for the HAR Recorder phone app.
+#
+# 1. Copy this file in the same folder and name the copy:  broker.properties
+# 2. Fill in the three values below (from EMQX, or from whoever set up the broker).
+# 3. Press Run in Android Studio.
+#
+# broker.properties is private: .gitignore keeps it off GitHub. Never put the
+# real password in this .example file.
+
+broker_url=ssl://YOUR-BROKER-ADDRESS:8883
+username=YOUR-USERNAME
+password=YOUR-PASSWORD

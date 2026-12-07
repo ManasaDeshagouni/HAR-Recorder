@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-Turns the watch's binary chunk files into normal tables, one per sensor per day,
-plus reports about gaps, off-wrist time and the labeled activities.
+Turns the binary chunk files from the watch and/or phone into normal tables, one per
+sensor per day, plus reports about gaps, off-wrist time and the labeled activities.
+Every table has a "device" and "device_kind" column (watch or phone), so recordings
+from several devices are kept apart.
 
 Usage:
     python3 process_data.py                    # uses ~/HAR_Recorder/data
@@ -10,7 +12,8 @@ Usage:
 
 Reads:   <data>/raw/<device>/chunk_*.bin  (+ .sha256)
          <data>/events/*.log              the watch's diary (also has the activity labels)
-Writes:  <data>/processed/<YYYY-MM-DD>/<sensor>.csv   with columns activity, label_id, participant
+Writes:  <data>/processed/<YYYY-MM-DD>/<sensor>.csv   with device, device_kind, activity, label_id,
+                                                      participant and placement columns
          <data>/reports/daily_summary.csv
          <data>/reports/gaps.csv            every gap, with the reason from the watch's diary
          <data>/reports/off_wrist.csv
@@ -40,6 +43,7 @@ SENSORS = {
     5: ("offbody",             ["on_wrist"],       None),
     6: ("gravity",             ["x", "y", "z"],    20.0),
     7: ("linear_acceleration", ["x", "y", "z"],    20.0),
+    8: ("proximity",           ["distance_cm"],    None),     # phone only: small = covered (pocket, bag)
 }
 GAP_FACTOR = 5   # a pause longer than 5 expected intervals counts as a gap
 DEFAULT_TRIM_S = 2.0   # seconds cut from the start and end of every activity (pressing buttons)
@@ -194,26 +198,47 @@ def find_gaps(df, diary):
 
 
 def find_off_wrist(df):
+    """When each watch was taken off. (Phones have no wrist sensor.)"""
     rows = []
-    ob = df[df["code"] == 5].sort_values("wall_ms")
-    off_since = None
-    for _, r in ob.iterrows():
-        on = r["x"] > 0.5
-        if not on and off_since is None:
-            off_since = r["local_time"]
-        elif on and off_since is not None:
-            rows.append(dict(off_from=off_since, back_on=r["local_time"],
-                             minutes=round((r["local_time"] - off_since).total_seconds() / 60, 1)))
-            off_since = None
-    if off_since is not None:
-        rows.append(dict(off_from=off_since, back_on=None, minutes=None))
-    return pd.DataFrame(rows, columns=["off_from", "back_on", "minutes"])
+    for device, ob in df[df["code"] == 5].sort_values("wall_ms").groupby("device"):
+        off_since = None
+        for _, r in ob.iterrows():
+            on = r["x"] > 0.5
+            if not on and off_since is None:
+                off_since = r["local_time"]
+            elif on and off_since is not None:
+                rows.append(dict(device=device, off_from=off_since, back_on=r["local_time"],
+                                 minutes=round((r["local_time"] - off_since).total_seconds() / 60, 1)))
+                off_since = None
+        if off_since is not None:
+            rows.append(dict(device=device, off_from=off_since, back_on=None, minutes=None))
+    return pd.DataFrame(rows, columns=["device", "off_from", "back_on", "minutes"])
+
+
+def device_kinds(diary, devices):
+    """watch or phone, for every device. The phone app writes kind=phone when it starts;
+    the watch app doesn't write a kind, so anything else is a watch."""
+    kinds = {d: "watch" for d in devices}
+    if len(diary):
+        for r in diary[diary["event"] == "SERVICE_START"].itertuples(index=False):
+            kv = dict(KEY_VALUE.findall(r.detail))
+            device = kv.get("device") or r.device
+            if device in kinds and kv.get("kind"):
+                kinds[device] = kv["kind"]
+    return kinds
+
+
+def placement_of(kv):
+    """Where the device was worn: "left_wrist" for a watch, "front_pocket", "hand"… for a phone."""
+    if kv.get("placement"):
+        return kv["placement"]
+    return f"{kv['wrist']}_wrist" if kv.get("wrist") else ""
 
 
 # ---------- step 4: activity labels ----------
 
 KEY_VALUE = re.compile(r"(\w+)=(\S+)")       # "id=12 activity=walking" -> {"id": "12", "activity": "walking"}
-LABEL_COLUMNS = ["device", "label_id", "participant", "wrist", "activity", "status", "end_reason",
+LABEL_COLUMNS = ["device", "label_id", "participant", "placement", "activity", "status", "end_reason",
                  "start_wall_ms", "start_boot", "start_ns", "end_wall_ms", "end_boot", "end_ns"]
 
 
@@ -229,7 +254,7 @@ def find_labels(diary):
         key = (r.device, kv["id"])
         if r.event == "LABEL_START":
             row = dict(device=r.device, label_id=int(kv["id"]), participant=kv.get("participant", "unknown"),
-                       wrist=kv.get("wrist", ""), activity=kv.get("activity", "unknown"),
+                       placement=placement_of(kv), activity=kv.get("activity", "unknown"),
                        status="running", end_reason=None,
                        start_wall_ms=r.wall_ms, start_boot=r.boot, start_ns=r.elapsed_ns,
                        end_wall_ms=None, end_boot=None, end_ns=None)
@@ -274,27 +299,33 @@ def label_mask(df, lab, trim_s):
 
 
 def apply_labels(df, labels, trim_s):
-    """Adds activity, label_id and participant to every reading. Empty = no activity labeled."""
+    """Adds activity, label_id, participant and placement to every reading. Empty = no activity labeled."""
     activity = np.full(len(df), "", dtype=object)
     label_id = np.full(len(df), -1, dtype=np.int64)
     participant = np.full(len(df), "", dtype=object)
+    placement = np.full(len(df), "", dtype=object)
     for _, lab in labels.iterrows():
         if lab["status"] == "discarded":
             continue                                  # a mistake: its readings stay unlabeled
         m = label_mask(df, lab, trim_s)
         activity[m], label_id[m], participant[m] = lab["activity"], lab["label_id"], lab["participant"]
+        placement[m] = lab["placement"]
     df["activity"] = activity
     df["label_id"] = pd.Series(label_id, index=df.index).where(label_id >= 0).astype("Int64")   # empty when unlabeled
     df["participant"] = participant
+    df["placement"] = placement
     return df
 
 
-def label_quality(df, labels, tz, trim_s):
+def label_quality(df, labels, tz, trim_s, kinds):
     """One row per label for reports/labels.csv: times, duration and whether the data is complete."""
     acc = df[df["code"] == 1]
     off = df[df["code"] == 5].sort_values("wall_ms")
-    dts = acc.sort_values(["boot", "t_ns"]).groupby("boot")["t_ns"].diff().dropna()
-    hz = 1e9 / dts[dts < GAP_FACTOR * 20e6].median() if len(dts) else 50.0
+    rate = {}                                             # measured readings per second, per device
+    for device, a in acc.groupby("device"):
+        dts = a.sort_values(["boot", "t_ns"]).groupby("boot")["t_ns"].diff().dropna()
+        dts = dts[dts < GAP_FACTOR * 20e6]
+        rate[device] = 1e9 / dts.median() if len(dts) else 50.0
     newest_ms = int(df["wall_ms"].max()) if len(df) else None
 
     rows = []
@@ -304,6 +335,7 @@ def label_quality(df, labels, tz, trim_s):
         edges = 1 if lab["status"] == "running" else 2  # a running activity has no end edge yet
         used = max(0.0, duration - edges * trim_s)       # what's left after trimming the edges
         readings = int(label_mask(acc, lab, trim_s).sum()) if lab["status"] != "discarded" else 0
+        hz = rate.get(lab["device"], np.median(list(rate.values())) if rate else 50.0)
         coverage = round(100 * readings / (used * hz), 1) if used > 0 and lab["status"] != "discarded" else None
 
         # off the wrist at any moment during the activity?
@@ -326,14 +358,34 @@ def label_quality(df, labels, tz, trim_s):
         if lab["status"] == "kept" and lab["start_boot"] != lab["end_boot"]:
             note.append("watch restarted during this activity")
         rows.append(dict(
-            day=start.strftime("%Y-%m-%d"), device=lab["device"], label_id=lab["label_id"],
-            participant=lab["participant"], wrist=lab["wrist"], activity=lab["activity"],
+            day=start.strftime("%Y-%m-%d"), device=lab["device"],
+            device_kind=kinds.get(lab["device"], "watch") if pd.notna(lab["device"]) else "watch",
+            label_id=lab["label_id"], participant=lab["participant"], placement=lab["placement"],
+            activity=lab["activity"],
             status=lab["status"], start=start, end=end, duration_s=round(duration, 1),
             readings_kept=readings, coverage_pct=coverage, off_wrist=off_wrist,
             end_reason=lab["end_reason"], note="; ".join(note)))
-    return pd.DataFrame(rows, columns=["day", "device", "label_id", "participant", "wrist", "activity",
+    return pd.DataFrame(rows, columns=["day", "device", "device_kind", "label_id", "participant", "placement", "activity",
                                        "status", "start", "end", "duration_s", "readings_kept",
                                        "coverage_pct", "off_wrist", "end_reason", "note"])
+
+
+def summary_row(day, device, kind, name, period_ms, s, gaps):
+    """One line of daily_summary.csv: one sensor of one device on one day."""
+    row = dict(day=day, device=device, device_kind=kind, sensor=name, readings=len(s),
+               first=s["local_time"].iloc[0].strftime("%H:%M:%S"),
+               last=s["local_time"].iloc[-1].strftime("%H:%M:%S"),
+               labeled_pct=round(100 * (s["activity"] != "").mean(), 1))
+    if period_ms is not None:
+        dts = s.groupby("boot")["t_ns"].diff().dropna() / 1e6
+        normal = dts[dts <= GAP_FACTOR * period_ms]
+        row["measured_hz"] = round(1000 / normal.mean(), 2) if len(normal) else None
+        day_gaps = gaps[(gaps["sensor"] == name) & (gaps["device"] == device) &
+                        (gaps["gap_start"].astype(str).str[:10] == day)] if len(gaps) else gaps
+        lost = day_gaps[~day_gaps["planned"].astype(bool)] if len(day_gaps) else day_gaps
+        row["gaps"] = len(lost)                        # planned stops are not counted as gaps
+        row["gap_minutes"] = round(lost["gap_seconds"].sum() / 60, 1) if len(lost) else 0.0
+    return row
 
 
 # ---------- main ----------
@@ -366,6 +418,8 @@ def main():
     df["day"] = df["local_time"].dt.strftime("%Y-%m-%d")
 
     diary = load_diary(data)
+    kinds = device_kinds(diary, df["device"].unique())
+    df["device_kind"] = df["device"].map(kinds)
     gaps = find_gaps(df, diary)
     gaps.to_csv(reports / "gaps.csv", index=False)
     off_wrist = find_off_wrist(df)
@@ -373,42 +427,33 @@ def main():
 
     labels = find_labels(diary)
     df = apply_labels(df, labels, args.trim)
-    label_report = label_quality(df, labels, args.tz, args.trim)
+    label_report = label_quality(df, labels, args.tz, args.trim, kinds)
     label_report.to_csv(reports / "labels.csv", index=False)
 
     print("Writing tables...")
     summary = []
     for (day, code), s in df.groupby(["day", "code"]):
         name, value_cols, period_ms = SENSORS.get(code, (f"sensor{code}", ["x", "y", "z"], None))
-        s = s.sort_values(["wall_ms", "t_ns"])
+        s = s.sort_values(["device", "wall_ms", "t_ns"])
 
         table = pd.DataFrame({"local_time": s["local_time"], "t_ns": s["t_ns"]})
         for col, src in zip(value_cols, ["x", "y", "z"]):
             table[col] = s[src].to_numpy()
         table["boot"] = s["boot"].to_numpy()
         table["file"] = s["seq"].to_numpy()
+        table["device"] = s["device"].to_numpy()
+        table["device_kind"] = s["device_kind"].to_numpy()
         table["activity"] = s["activity"].to_numpy()
         table["label_id"] = s["label_id"].to_numpy()
         table["participant"] = s["participant"].to_numpy()
+        table["placement"] = s["placement"].to_numpy()
 
         out_dir = data / "processed" / day
         out_dir.mkdir(parents=True, exist_ok=True)
         table.to_csv(out_dir / f"{name}.csv", index=False)
 
-        row = dict(day=day, sensor=name, readings=len(s),
-                   first=s["local_time"].iloc[0].strftime("%H:%M:%S"),
-                   last=s["local_time"].iloc[-1].strftime("%H:%M:%S"),
-                   labeled_pct=round(100 * (s["activity"] != "").mean(), 1))
-        if period_ms is not None:
-            dts = s.groupby("boot")["t_ns"].diff().dropna() / 1e6
-            normal = dts[dts <= GAP_FACTOR * period_ms]
-            row["measured_hz"] = round(1000 / normal.mean(), 2) if len(normal) else None
-            day_gaps = gaps[(gaps["sensor"] == name) &
-                            (gaps["gap_start"].astype(str).str[:10] == day)] if len(gaps) else gaps
-            lost = day_gaps[~day_gaps["planned"].astype(bool)] if len(day_gaps) else day_gaps
-            row["gaps"] = len(lost)                        # planned stops are not counted as gaps
-            row["gap_minutes"] = round(lost["gap_seconds"].sum() / 60, 1) if len(lost) else 0.0
-        summary.append(row)
+        for device, sd in s.groupby("device"):         # the summary counts each device separately
+            summary.append(summary_row(day, device, kinds[device], name, period_ms, sd, gaps))
 
     summary = pd.DataFrame(summary)
     if "gaps" in summary:
@@ -423,6 +468,7 @@ def main():
     if len(acc_gaps):
         print("\n=== Gaps (accelerometer; other sensors match) ===")
         for _, g in acc_gaps.iterrows():
+            print(f"  {kinds.get(g['device'], 'watch'):<5} {g['device']}", end="")
             minutes = g["gap_seconds"] / 60
             length = f"{minutes:8.1f} min" if minutes >= 1 else f"{g['gap_seconds']:8.1f} s  "
             flag = "  (planned)" if g["planned"] else ""
@@ -436,14 +482,14 @@ def main():
         print(f"\n=== Activities (edges trimmed: {args.trim:g} s each side) ===")
         for _, l in label_report.iterrows():
             cov = f"{l['coverage_pct']:5.1f}% data" if pd.notna(l["coverage_pct"]) else "          "
-            print(f"  {l['start']:%Y-%m-%d %H:%M:%S}  {l['participant']:>4}  {l['activity']:<16}"
+            print(f"  {l['start']:%Y-%m-%d %H:%M:%S}  {l['device_kind']:<5} {l['participant']:>4}  {l['activity']:<16}"
                   f" {l['duration_s']:7.1f} s  {l['status']:<9}  {cov}  {l['note']}")
         kept = label_report[label_report["status"] != "discarded"]
         if len(kept):
-            totals = kept.groupby(["participant", "activity"])["duration_s"].sum().div(60).round(1)
-            print("\n  Minutes per participant and activity:")
-            for (p, a), minutes in totals.items():
-                print(f"    {p:>4}  {a:<16} {minutes:6.1f} min")
+            totals = kept.groupby(["participant", "device_kind", "activity"])["duration_s"].sum().div(60).round(1)
+            print("\n  Minutes per participant, device and activity:")
+            for (p, k, a), minutes in totals.items():
+                print(f"    {p:>4}  {k:<5}  {a:<16} {minutes:6.1f} min")
     else:
         print("\nNo activities labeled yet (tap 'Start activity' on the watch)")
     print("(full list: reports/labels.csv)")

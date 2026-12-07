@@ -151,7 +151,7 @@
   <section class="card">
     <div class="row">
       <h2>Live motion</h2>
-      <select id="pick" aria-label="Watch to plot"></select>
+      <select id="pick" aria-label="Device to plot"></select>
       <span class="spacer"></span>
       <span class="muted">last 30 seconds</span>
     </div>
@@ -211,6 +211,11 @@ function ago(seconds) {
   return `${Math.round(seconds / 86400)} days ago`;
 }
 
+// "phone", "p1a2b3c4" → "Phone p1a2b3c4"
+function deviceName(kind, id) {
+  return `${kind === "phone" ? "Phone" : "Watch"} ${id}`;
+}
+
 // "stairs_up" → "Stairs up"
 function pretty(activity) {
   const s = String(activity ?? "").replace(/_/g, " ");
@@ -248,7 +253,7 @@ async function refreshStatus() {
   }</span>`;
 
   if (s.watches.length === 0) {
-    $("watches").innerHTML = `<div class="card muted">No watch has sent data yet. Open HAR Recorder on the watch and tap Start.</div>`;
+    $("watches").innerHTML = `<div class="card muted">No watch or phone has sent data yet. Open HAR Recorder on the watch (or HAR Phone on the phone) and tap Start recording.</div>`;
   } else {
     $("watches").innerHTML = s.watches.map((w) => watchCard(w, s.server_time)).join("");
   }
@@ -256,7 +261,8 @@ async function refreshStatus() {
   // keep the user's choice; otherwise plot the first live watch
   const ids = s.watches.map((w) => w.id);
   if (!ids.includes(selected)) selected = (s.watches.find((w) => w.live) || s.watches[0] || {}).id || null;
-  $("pick").innerHTML = ids.map((id) => `<option ${id === selected ? "selected" : ""}>${esc(id)}</option>`).join("");
+  $("pick").innerHTML = s.watches.map((w) =>
+    `<option value="${esc(w.id)}" ${w.id === selected ? "selected" : ""}>${esc(deviceName(w.kind, w.id))}</option>`).join("");
 }
 
 function watchCard(w, now) {
@@ -268,25 +274,28 @@ function watchCard(w, now) {
   const battery = w.battery == null ? "–" : `${w.battery}%`;
   const batteryAge = w.battery_at == null ? "" : ` · ${ago(now - w.battery_at / 1000)}`;
   const recording = w.recording == null ? "–" : w.recording ? "Recording" : "Stopped";
-  const wrist = w.on_wrist == null ? "–" : w.on_wrist ? "On wrist" : "Off wrist";
+  const phone = w.kind === "phone";
+  // a watch reports on/off wrist; a phone shows where it is carried
+  const wrist = phone ? (w.placement ? pretty(w.placement) : "–")
+                      : w.on_wrist == null ? "–" : w.on_wrist ? "On wrist" : "Off wrist";
   const lt = w.labeled_today || { count: 0, seconds: 0 };
   const nowBanner = w.label
     ? `<div class="now">${w.live ? pill("ok", "NOW", true) : pill("off", "LAST KNOWN")}<b>${esc(pretty(w.label.activity))}</b>
-         <span>${esc(w.label.participant || "")} · ${esc(w.label.wrist || "")} wrist</span>
+         <span>${esc(w.label.participant || "")} · ${esc(pretty(w.label.placement || ""))}</span>
          <span class="spacer"></span><span class="timer">${clock(now - w.label.since / 1000)}</span></div>`
-    : `<div class="now idle">No activity running. On the watch: Start activity.</div>`;
+    : `<div class="now idle">No activity running. On the ${phone ? "phone" : "watch"}: Start activity.</div>`;
   const minutes = w.verified_today * 5;
   const saved = minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
   return `
     <section class="card" style="margin-bottom:16px">
-      <div class="row"><h2>Watch ${esc(w.id)}</h2>${status}</div>
+      <div class="row"><h2>${esc(deviceName(w.kind, w.id))}</h2>${w.model ? `<span class="muted">${esc(w.model.replace(/_/g, " "))}</span>` : ""}${status}</div>
       ${nowBanner}
       <div class="stats">
         <div class="stat"><div class="v">${delay}</div><div class="l">behind real time</div></div>
         <div class="stat"><div class="v">${w.live ? w.rate_kbs.toFixed(1) : "–"}</div><div class="l">KB/s arriving</div></div>
         <div class="stat"><div class="v">${battery}</div><div class="l">battery${esc(batteryAge)}</div></div>
-        <div class="stat"><div class="v">${recording}</div><div class="l">watch app</div></div>
-        <div class="stat"><div class="v">${wrist}</div><div class="l">last reported</div></div>
+        <div class="stat"><div class="v">${recording}</div><div class="l">${phone ? "phone" : "watch"} app</div></div>
+        <div class="stat"><div class="v">${wrist}</div><div class="l">${phone ? "carried in" : "last reported"}</div></div>
         <div class="stat"><div class="v">${w.verified_today}</div><div class="l">chunks verified today (≈ ${saved})</div></div>
         <div class="stat"><div class="v">${lt.count}</div><div class="l">activities labeled today (${duration(lt.seconds)})</div></div>
       </div>
@@ -434,27 +443,35 @@ async function refreshReport(day) {
   $("day").innerHTML = r.days.map((d) => `<option ${d === r.day ? "selected" : ""}>${esc(d)}</option>`).join("");
   $("processedAt").textContent = `processed ${ago(Date.now() / 1000 - r.processed_at)}`;
 
-  // big numbers, from the accelerometer row (all 50 Hz sensors run together)
-  const acc = r.summary.find((x) => x.sensor === "accelerometer") || r.summary[0] || {};
-  const recorded = acc.readings && acc.measured_hz ? acc.readings / acc.measured_hz : 0;
+  // big numbers, from each device's accelerometer row (all 50 Hz sensors run together)
+  const devices = r.devices || {};
+  const many = Object.keys(devices).length > 1;
+  const nameOf = (id) => deviceName(devices[id] || "watch", id);
+  const accRows = r.summary.filter((x) => x.sensor === "accelerometer");
+  const acc = accRows[0] || r.summary[0] || {};
+  const seconds = (x) => x.readings && x.measured_hz ? x.readings / x.measured_hz : 0;
+  const recordedTiles = (accRows.length ? accRows : [acc]).map((x) => `
+      <div class="stat"><div class="v">${duration(seconds(x))}</div>
+        <div class="l">recorded${many ? " · " + esc(nameOf(x.device)) : ""}</div></div>`).join("");
+  const hasWatch = Object.values(devices).some((k) => k !== "phone") || !Object.keys(devices).length;
   const lost = r.gaps.filter((g) => !g.planned);
   const lostSeconds = lost.reduce((a, g) => a + g.gap_seconds, 0);
   const offMinutes = r.off_wrist.reduce((a, o) => a + (o.minutes || 0), 0);
 
   const sensorRows = r.summary.map((x) => `
-    <tr><td>${esc(x.sensor)}</td><td class="num">${(x.readings ?? 0).toLocaleString()}</td>
+    <tr>${many ? `<td>${esc(nameOf(x.device))}</td>` : ""}<td>${esc(x.sensor)}</td><td class="num">${(x.readings ?? 0).toLocaleString()}</td>
         <td class="num">${x.measured_hz ?? "–"}</td><td>${esc(x.first)} – ${esc(x.last)}</td>
         <td class="num">${x.gaps ?? "–"}</td><td class="num">${x.gap_minutes ?? "–"}</td></tr>`).join("");
 
   const gapRows = r.gaps.map((g) => {
     const sameDay = String(g.gap_start).slice(0, 10) === String(g.gap_end).slice(0, 10);
     const end = sameDay ? hms(g.gap_end) : String(g.gap_end).slice(5, 16);
-    return `<tr><td>${hms(g.gap_start)} → ${esc(end)}</td><td class="num">${duration(g.gap_seconds)}</td>
+    return `<tr>${many ? `<td>${esc(nameOf(g.device))}</td>` : ""}<td>${hms(g.gap_start)} → ${esc(end)}</td><td class="num">${duration(g.gap_seconds)}</td>
                 <td>${reasonPill(g)}</td></tr>`;
   }).join("");
 
   const offRows = r.off_wrist.map((o) => `
-    <tr><td>${hms(o.off_from)} → ${o.back_on ? hms(o.back_on) : "not back on yet"}</td>
+    <tr>${many ? `<td>${esc(nameOf(o.device))}</td>` : ""}<td>${hms(o.off_from)} → ${o.back_on ? hms(o.back_on) : "not back on yet"}</td>
         <td class="num">${o.minutes != null ? o.minutes + " min" : "–"}</td></tr>`).join("");
 
   const labels = r.labels || [];
@@ -464,47 +481,49 @@ async function refreshReport(day) {
                           : l.status === "running" ? pill("warn", "running", true) : pill("off", "discarded");
   const labelRows = labels.map((l) => {
     const bad = l.coverage_pct != null && l.coverage_pct < 95;
-    return `<tr><td>${hms(l.start)} → ${l.end ? hms(l.end) : "…"}</td><td><b>${esc(pretty(l.activity))}</b></td>
-              <td>${esc(l.participant)} · ${esc(l.wrist)}</td><td class="num">${duration(l.duration_s || 0)}</td>
+    return `<tr>${many ? `<td>${esc(nameOf(l.device))}</td>` : ""}<td>${hms(l.start)} → ${l.end ? hms(l.end) : "…"}</td><td><b>${esc(pretty(l.activity))}</b></td>
+              <td>${esc(l.participant)} · ${esc(pretty(l.placement || l.wrist || ""))}</td><td class="num">${duration(l.duration_s || 0)}</td>
               <td class="num">${l.coverage_pct == null ? "–" : (bad ? pill("warn", l.coverage_pct + " %") : l.coverage_pct + " %")}</td>
               <td>${statusPill(l)}</td><td class="note">${esc(l.note || "")}</td></tr>`;
   }).join("");
 
   const captions = { overview: "Whole day", zoom: "All sensors, a few seconds", timing: "Sampling regularity" };
   const order = { overview: 0, zoom: 1, timing: 2 };
-  const kindOf = (name) => name.split("_")[1].replace(".png", "");
-  r.figures.sort((a, b) => order[kindOf(a.name)] - order[kindOf(b.name)]);
+  const kindOf = (name) => name.replace(".png", "").split("_").pop();
+  const deviceOf = (name) => { const p = name.replace(".png", "").split("_"); return p.length > 2 ? p[1] : ""; };
+  r.figures.sort((a, b) => deviceOf(a.name).localeCompare(deviceOf(b.name)) || order[kindOf(a.name)] - order[kindOf(b.name)]);
   const figures = r.figures.map((f) => {
-    const kind = kindOf(f.name);
+    const kind = kindOf(f.name), dev = deviceOf(f.name);
+    const cap = captions[kind] + (dev && many ? " · " + nameOf(dev) : "");
     const url = `/figures/${encodeURIComponent(f.name)}?v=${f.version}`;
-    return `<a href="${url}" target="_blank"><img src="${url}" alt="${esc(captions[kind])}"><div class="cap">${esc(captions[kind])}</div></a>`;
+    return `<a href="${url}" target="_blank"><img src="${url}" alt="${esc(cap)}"><div class="cap">${esc(cap)}</div></a>`;
   }).join("");
 
   $("report").innerHTML = `
     <div class="stats">
-      <div class="stat"><div class="v">${duration(recorded)}</div><div class="l">recorded</div></div>
+      ${recordedTiles}
       <div class="stat"><div class="v">${duration(lostSeconds)}</div><div class="l">lost (${lost.length} gap${lost.length === 1 ? "" : "s"})</div></div>
-      <div class="stat"><div class="v">${offMinutes.toFixed(1)} min</div><div class="l">off wrist</div></div>
+      ${hasWatch ? `<div class="stat"><div class="v">${offMinutes.toFixed(1)} min</div><div class="l">watch off wrist</div></div>` : ""}
       <div class="stat"><div class="v">${acc.measured_hz ?? "–"} Hz</div><div class="l">sampling rate</div></div>
       <div class="stat"><div class="v">${duration(labeledSeconds)}</div><div class="l">labeled (${kept.length} activit${kept.length === 1 ? "y" : "ies"})</div></div>
     </div>
 
     <h3>Activities</h3>
-    ${labels.length ? `<div class="table-wrap"><table><tr><th>When</th><th>Activity</th><th>Who · wrist</th>
+    ${labels.length ? `<div class="table-wrap"><table><tr>${many ? "<th>Device</th>" : ""}<th>When</th><th>Activity</th><th>Who · where</th>
         <th class="num">Length</th><th class="num">Data</th><th>Status</th><th>Note</th></tr>${labelRows}</table></div>`
                     : `<p class="empty">No activities labeled on this day.</p>`}
 
     <h3>Sensors</h3>
     <div class="table-wrap"><table>
-      <tr><th>Sensor</th><th class="num">Readings</th><th class="num">Hz</th><th>First – last</th>
+      <tr>${many ? "<th>Device</th>" : ""}<th>Sensor</th><th class="num">Readings</th><th class="num">Hz</th><th>First – last</th>
           <th class="num">Gaps</th><th class="num">Lost min</th></tr>${sensorRows}</table></div>
 
     <h3>Gaps</h3>
-    ${r.gaps.length ? `<div class="table-wrap"><table><tr><th>When</th><th class="num">Length</th><th>Reason</th></tr>${gapRows}</table></div>`
+    ${r.gaps.length ? `<div class="table-wrap"><table><tr>${many ? "<th>Device</th>" : ""}<th>When</th><th class="num">Length</th><th>Reason</th></tr>${gapRows}</table></div>`
                     : `<p class="empty">No gaps on this day.</p>`}
 
-    <h3>Off wrist</h3>
-    ${r.off_wrist.length ? `<div class="table-wrap"><table><tr><th>When</th><th class="num">Length</th></tr>${offRows}</table></div>`
+    <h3>Watch off wrist</h3>
+    ${r.off_wrist.length ? `<div class="table-wrap"><table><tr>${many ? "<th>Device</th>" : ""}<th>When</th><th class="num">Length</th></tr>${offRows}</table></div>`
                          : `<p class="empty">The watch was on the wrist the whole time.</p>`}
 
     <h3>Figures</h3>
